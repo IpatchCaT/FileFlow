@@ -1,28 +1,29 @@
-# Scan & Extract — enhanced
+# Scan & Extract — table extraction improvements
 
-A browser-based OCR tool for extracting information from photos and screenshots.
+Browser-based OCR tool for extracting tables, receipts, forms and text from images.
 
-## Supported detection modes
-- **Automatic:** estimates whether the image is a table, receipt/invoice, form, or general text.
-- **Table:** groups OCR words into visual rows and separates cells using horizontal spacing.
-- **Receipt / invoice:** attempts to identify dates, totals, taxes, payment fields and item lines.
-- **Form / document fields:** extracts `label: value` pairs and preserves other lines as unlabelled text.
-- **Text / screenshot:** returns each recognized line with its OCR confidence.
+## Improvements in this build
 
-## Image-condition handling
-The app checks approximate contrast and edge detail, generates original/contrast/sharpened/threshold variants, and compares OCR results. It also tests 0°, 90°, 180° and 270° orientations when multi-pass comparison is enabled.
+- Table-oriented OCR configuration when table mode is selected or a column schema is supplied. The OCR pass prioritises digits, decimal points, signs and X/Y/Z headers.
+- OCR pass scoring considers numerical-token ratio and row coverage in addition to OCR confidence. This reduces selection of high-confidence but structurally irrelevant text.
+- Table reconstruction uses OCR word bounding-box geometry. Word centres are clustered into column positions, then words are grouped by visual row and assigned to the nearest column. This replaces the previous large-horizontal-gap heuristic that merged or misplaced cells.
+- X/Y/Z numeric cells that contain non-numeric text are highlighted for review instead of being silently accepted as valid numbers.
+- CSV and JSON export have been added alongside Excel and clipboard export.
+- Existing upload, image enhancement, rotation trials, editable output and manual review remain available.
 
 ## Use
+
 1. Open `index.html` in a modern browser.
-2. Upload or drag in a JPG, PNG, WEBP or BMP image (maximum 15 MB).
-3. Keep **Automatic detection** selected or choose a document type manually.
-4. Start extraction. Review the editable result and accuracy notes.
-5. Export to Excel or copy the table.
+2. Upload a JPG, PNG, WEBP or BMP image (maximum 15 MB).
+3. For coordinate or numeric tables, leave the column schema as `X, Y, Z` or enter the correct column names.
+4. Choose **Table / spreadsheet** for a known table. Automatic mode also enables numeric-table OCR when a column schema is supplied.
+5. Start extraction and verify highlighted cells against the original image before exporting.
 
 ## Important limitations
-- OCR is probabilistic. Low-quality, skewed, curved, shadowed, handwritten, overlapping or very small text can be misread.
-- Automatic classification is heuristic, not a trained document-understanding model.
-- Table columns are inferred from word spacing. Tables with merged cells, ruled lines, complex multi-line cells or perspective distortion may need manual correction.
-- Receipt parsing is pattern-based. Merchant-specific layouts and currencies may need review.
-- This version does not perform perspective correction, handwriting recognition, semantic validation of identifiers, or guaranteed cell-level confidence.
-- Processing occurs in the browser. Tesseract.js and SheetJS are loaded from CDNs, so internet access is needed unless those libraries are hosted locally.
+
+- This is a client-side Tesseract.js implementation. It does not yet use OpenCV.js, PaddleOCR, a trained table-structure model, or perspective rectification.
+- Column clustering is based on OCR word bounding boxes. It is more reliable than splitting by arbitrary whitespace, but tables with merged cells, irregular columns, heavy perspective distortion or severe blur may still require correction.
+- OCR confidence is not a calibrated probability of correctness. Highlighting detects suspicious formatting, not every incorrect digit.
+- The supplied reference screenshot is only 177 pixels wide. Upscaling cannot recover detail absent from the source. Higher-resolution originals are expected to produce better results.
+- No claim of 100% accuracy is made. Review extracted values before using them in engineering, mapping or other precision-sensitive work.
+- Tesseract.js and SheetJS are loaded from CDNs, so internet access is required unless the libraries are hosted locally.

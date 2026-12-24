@@ -74,3 +74,10 @@ footer{text-align:center;color:#8993a6;font-size:12px;padding:20px}
 .quality-strip.warning{background:#fff5df;color:#815b12}
 .quality-strip.good{background:#edf9f1;color:#17633d}
 .check-row{line-height:1.35}
+
+/* Cell-level numerical review */
+#resultTable td.needs-review {
+  background: #fff4e5;
+  outline: 1px solid #e5a33b;
+  outline-offset: -1px;
+}

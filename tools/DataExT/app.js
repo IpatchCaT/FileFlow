@@ -23,6 +23,8 @@ document.getElementById('rowTolerance').addEventListener('input', e => {
 scanButton.addEventListener('click', runExtraction);
 document.getElementById('downloadButton').addEventListener('click', downloadExcel);
 document.getElementById('copyButton').addEventListener('click', copyData);
+document.getElementById('csvButton').addEventListener('click', downloadCSV);
+document.getElementById('jsonButton').addEventListener('click', downloadJSON);
 document.getElementById('resetButton').addEventListener('click', resetAll);
 
 function setStatus(message, type='') {
@@ -147,11 +149,15 @@ function getOcrVariants(base) {
 function scoreOcrResult(data) {
   const words=(data.words||[]).filter(w=>(w.text||'').trim());
   if(!words.length) return 0;
-  const confidence=words.reduce((s,w)=>s+w.confidence,0)/words.length;
-  const usefulText=words.reduce((s,w)=>s+w.text.length,0);
-  // Confidence is primary; a small text-coverage bonus discourages empty false wins.
-  return confidence + Math.min(8,usefulText/30);
+  const confidence=words.reduce((sum,w)=>sum+(Number(w.confidence)||0),0)/words.length;
+  const text=words.map(w=>w.text).join(' ');
+  const numericTokens=words.filter(w=>/^[+-]?\d+(?:\.\d+)?$/.test(w.text.trim())).length;
+  const numericRatio=numericTokens/words.length;
+  const rowCount=new Set(words.map(w=>Math.round(((w.bbox.y0+w.bbox.y1)/2)/8))).size;
+  // Prefer coherent numeric-table OCR, not merely a pass that returns more text.
+  return confidence*0.45 + numericRatio*35 + Math.min(rowCount,40)*0.35 + Math.min(text.length,300)/100;
 }
+
 function groupWordsIntoRows(words) {
   const usable = words.filter(w => (w.text||'').trim() && w.confidence >= 0);
   usable.sort((a,b) => (a.bbox.y0+a.bbox.y1)/2 - (b.bbox.y0+b.bbox.y1)/2);
@@ -232,7 +238,7 @@ function classifyDocument(lines, requestedMode) {
   const text=lines.map(l=>l.text).join('\n').toLowerCase();
   const receiptWords=/receipt|tax invoice|invoice no|subtotal|grand total|total due|amount paid|cashier|change|balance|sst|vat|gst/.test(text);
   const moneyLines=lines.filter(l=>/(?:rm|myr|\$)\s?\d+[.,]?\d*|\d+[.,]\d{2}/i.test(l.text)).length;
-  if(receiptWords || moneyLines>=3) return 'receipt';
+  if(receiptWords || (moneyLines>=3 && /(?:rm|myr|\$)/i.test(text))) return 'receipt';
   const keyValue=lines.filter(l=>/^.{2,45}\s*[:：]\s*\S+/.test(l.text)).length;
   const formWords=/name|address|phone|email|date of birth|identity|passport|application|signature|reference no/.test(text);
   if(keyValue>=2 || (formWords && lines.length>2)) return 'form';
@@ -269,21 +275,50 @@ function extractForm(lines) {
   });
   return rows;
 }
-function extractTable(lines, words) {
-  const visualRows=groupWordsIntoRows(words);
-  let rows=rowsToCells(visualRows);
-  if(!rows.length) rows=lines.map(l=>[l.text]);
-  const requested=document.getElementById('wantedColumns').value.split(',').map(s=>s.trim()).filter(Boolean);
-  const detectedCount=Math.max(...rows.map(r=>r.length));
-  const count=requested.length || detectedCount;
-  rows=normalizeToColumnCount(rows,count);
-  let headers;
-  if(document.getElementById('useHeaders').checked && rows.length>1) {
-    headers=rows.shift().map((v,i)=>v||requested[i]||`Column ${i+1}`);
-    if(requested.length===count) headers=requested;
-  } else headers=requested.length===count?requested:Array.from({length:count},(_,i)=>`Column ${i+1}`);
-  return {headers,rows};
+function clusterColumnCenters(words, count) {
+  const centers=words.map(w=>(w.bbox.x0+w.bbox.x1)/2).sort((a,b)=>a-b);
+  if(!centers.length) return [];
+  let means=Array.from({length:count},(_,i)=>centers[Math.min(centers.length-1,Math.floor((i+0.5)*centers.length/count))]);
+  for(let iteration=0;iteration<30;iteration++) {
+    const groups=means.map(()=>[]);
+    centers.forEach(x=>{let k=0;for(let j=1;j<means.length;j++)if(Math.abs(x-means[j])<Math.abs(x-means[k]))k=j;groups[k].push(x);});
+    const next=means.map((m,i)=>groups[i].length?groups[i].reduce((a,b)=>a+b,0)/groups[i].length:m);
+    if(next.every((v,i)=>Math.abs(v-means[i])<0.5)) break;
+    means=next;
+  }
+  return means.sort((a,b)=>a-b);
 }
+function extractTable(lines, words) {
+  const usable=(words||[]).filter(w=>(w.text||'').trim() && w.bbox && Number.isFinite(w.bbox.x0));
+  const requested=document.getElementById('wantedColumns').value.split(',').map(s=>s.trim()).filter(Boolean);
+  const count=requested.length || 3;
+  if(!usable.length) return {headers:requested.length?requested:['Column 1','Column 2','Column 3'],rows:lines.map(l=>[l.text,'',''])};
+
+  // Preserve geometry: cluster word centres into columns, then group by vertical position.
+  const xCenters=clusterColumnCenters(usable,count);
+  const visualRows=groupWordsIntoRows(usable);
+  let matrix=visualRows.map(row=>{
+    const cells=Array.from({length:count},()=>[]);
+    row.forEach(word=>{
+      const x=(word.bbox.x0+word.bbox.x1)/2;
+      let col=0;for(let i=1;i<xCenters.length;i++)if(Math.abs(x-xCenters[i])<Math.abs(x-xCenters[col]))col=i;
+      cells[col].push(word);
+    });
+    return cells.map(cell=>cell.sort((a,b)=>a.bbox.x0-b.bbox.x0).map(w=>w.text.trim()).filter(Boolean).join(' ').trim());
+  }).filter(row=>row.some(v=>v));
+
+  // Remove a detected header row only when it actually resembles the requested headers.
+  const norm=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const first=matrix[0]||[];
+  const headerMatch=requested.length===count && first.filter((v,i)=>norm(v)===norm(requested[i])).length>=Math.min(2,count);
+  if(headerMatch) matrix.shift();
+  const headers=requested.length===count?requested:Array.from({length:count},(_,i)=>`Column ${i+1}`);
+
+  // Do not fabricate missing values or force non-numeric text into numeric cells.
+  const numericRows=matrix.map(row=>row.map(value=>value.replace(/\s+/g,'').trim()));
+  return {headers,rows:numericRows};
+}
+
 async function runExtraction() {
   if(!selectedFile) return;
   if(!window.Tesseract){setStatus('OCR library did not load. Check your internet connection and refresh.','error');return;}
@@ -316,12 +351,18 @@ async function runExtraction() {
       }
     });
     let best=null;
+    const tableMode=document.getElementById('documentMode').value==='table' ||
+      (document.getElementById('documentMode').value==='auto' && document.getElementById('wantedColumns').value.trim()!=='');
+    if(tableMode && worker.setParameters) {
+      await worker.setParameters({tessedit_pageseg_mode:'6',tessedit_char_whitelist:'0123456789.-+XYZxyz'});
+    }
     for(let i=0;i<selected.length;i++){
       progressLabel.textContent=`Analysing image condition ${i+1}/${selected.length}: ${selected[i].name}`;
       const result=await worker.recognize(selected[i].canvas);
       const score=scoreOcrResult(result.data);
       if(!best||score>best.score) best={result,score,name:selected[i].name};
     }
+    if(tableMode && worker.setParameters) await worker.setParameters({tessedit_char_whitelist:''});
     await worker.terminate(); worker=null;
     const data=best.result.data;
     ocrWords=(data.words||[]).filter(w=>(w.text||'').trim());
@@ -340,6 +381,8 @@ async function runExtraction() {
     document.getElementById('resultBadge').classList.add('done');
     document.getElementById('downloadButton').disabled=false;
     document.getElementById('copyButton').disabled=false;
+    document.getElementById('csvButton').disabled=false;
+    document.getElementById('jsonButton').disabled=false;
     setStatus(`Detected type: ${mode.toUpperCase()}. Best image pass: ${best.name}. ${rows.length} records, ${headers.length} fields. Average line confidence: ${avg.toFixed(0)}%. Review before exporting.`, 'success');
   } catch(err) {
     console.error(err);setStatus(err.message||'Extraction failed. Try another image.','error');
@@ -359,6 +402,7 @@ function renderTable() {
     row.forEach((value,ci)=>{
       const td=document.createElement('td');
       td.contentEditable='true';td.spellcheck=false;td.textContent=value;
+      if(columnNames.length===3 && columnNames.every((h,i)=>['x','y','z'].includes(String(h).toLowerCase())) && String(value).trim() && !/^[+-]?\d+(?:\.\d+)?$/.test(String(value).trim())) { td.classList.add('needs-review'); td.title='This cell is not recognised as a valid number. Verify against the source image.'; }
       td.setAttribute('aria-label',`Row ${ri+1}, ${columnNames[ci]||'Column '+(ci+1)}`);
       td.addEventListener('input',()=>{extractedRows[ri][ci]=td.textContent;});
       tr.appendChild(td);
@@ -373,8 +417,11 @@ function runQualityChecks(data) {
   const avg=ocrWords.length?ocrWords.reduce((s,w)=>s+w.confidence,0)/ocrWords.length:0;
   const low=ocrWords.filter(w=>w.confidence<75).length;
   const blank=extractedRows.reduce((s,r)=>s+r.filter(v=>!String(v).trim()).length,0);
+  const numericTable=columnNames.length===3 && columnNames.every(h=>['x','y','z'].includes(String(h).toLowerCase()));
+  const invalidNumeric=numericTable?extractedRows.reduce((n,row)=>n+row.filter(v=>String(v).trim()&&!/^[+-]?\d+(?:\.\d+)?$/.test(String(v).trim())).length,0):0;
   const checks=[
     `Average OCR word confidence: ${avg.toFixed(1)}% (not a guarantee of cell accuracy).`,
+    ...(numericTable?[`${invalidNumeric} non-numeric cells in the X/Y/Z dataset require manual verification.`]:[]),
     `${low} words have OCR confidence below 75%; verify names, dates, decimal points and totals carefully.`,
     `${blank} blank cells detected in the extracted result.`,
     'Automatic document classification is a best-effort estimate; switch detection mode if the structure is incorrect.',
@@ -392,6 +439,23 @@ function downloadExcel() {
   ws['!cols']=columnNames.map((_,i)=>({wch:Math.min(32,Math.max(12,...aoa.map(r=>String(r[i]||'').length+2)))}));
   XLSX.writeFile(wb,'scan-and-extract.xlsx');
 }
+
+function downloadBlob(content, type, filename) {
+  const blob=new Blob([content],{type});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=filename;a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function downloadCSV() {
+  const rows=[columnNames,...extractedRows];
+  const csv=rows.map(row=>row.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+  downloadBlob('\uFEFF'+csv,'text/csv;charset=utf-8','scan-and-extract.csv');
+}
+function downloadJSON() {
+  const records=extractedRows.map(row=>Object.fromEntries(columnNames.map((name,i)=>[name,row[i]??''])));
+  downloadBlob(JSON.stringify(records,null,2),'application/json','scan-and-extract.json');
+}
+
 async function copyData() {
   const text=[columnNames,...extractedRows].map(r=>r.join('\t')).join('\n');
   try {await navigator.clipboard.writeText(text);setStatus('Table copied. You can paste it into Excel.','success');}
@@ -410,5 +474,7 @@ function resetAll() {
   document.getElementById('resultBadge').classList.remove('done');
   document.getElementById('downloadButton').disabled=true;
   document.getElementById('copyButton').disabled=true;
+  document.getElementById('csvButton').disabled=true;
+  document.getElementById('jsonButton').disabled=true;
   scanButton.disabled=true;setStatus('Ready for a new image.');
 }
