@@ -46,6 +46,7 @@
             <small>Supports JPG, PNG, WEBP and BMP</small>
           </label>
           <div class="file-line" id="fileLine">No image selected</div>
+          <div class="quality-strip" id="qualityStrip">Image quality analysis will appear here.</div>
         </article>
 
         <article class="panel">
@@ -56,6 +57,8 @@
           <label class="check-row"><input id="rowScan" type="checkbox" checked> Scan row by row, column by column</label>
           <label class="check-row"><input id="useHeaders" type="checkbox" checked> Use first detected row as headers</label>
           <label class="check-row"><input id="autoCrop" type="checkbox" checked> Auto-trim image whitespace</label>
+          <label class="check-row"><input id="enhanceImage" type="checkbox" checked> Enhance blurry / low-contrast images</label>
+          <label class="check-row"><input id="multiPass" type="checkbox" checked> Compare multiple image versions with OCR</label>
           <div class="advanced">
             <label for="language">OCR language</label>
             <select id="language" class="text-input">

@@ -69,3 +69,8 @@ td.low-confidence{background:#fff3d9;outline:1px solid #efc36d;outline-offset:-2
 footer{text-align:center;color:#8993a6;font-size:12px;padding:20px}
 @media(max-width:1050px){.workspace-grid{grid-template-columns:1fr}.sidebar{width:190px;flex-basis:190px}.brand{font-size:22px}.brand-icon{width:54px;height:54px}}
 @media(max-width:700px){body{display:block}.sidebar{position:relative;width:100%;height:auto;min-height:0;padding:12px;display:block}.brand{margin:0 5px 12px;font-size:20px}.brand-icon{width:42px;height:42px;font-size:28px}.sidebar nav{display:flex;gap:6px}.nav-item{padding:9px 12px;font-size:14px;margin:0}.side-bottom{display:none}main{width:100%;padding:18px 12px}.topbar{align-items:flex-start;flex-direction:column}.topbar p{font-size:15px}.github-link{padding:10px 12px}.panel{padding:15px}.image-stage{height:250px}.button-row{flex-wrap:wrap}.outline-button{min-width:calc(50% - 6px)}}
+
+.quality-strip{margin-top:10px;padding:10px 12px;border-radius:9px;background:#f1f5ff;color:#4d5f80;font-size:12px;line-height:1.5}
+.quality-strip.warning{background:#fff5df;color:#815b12}
+.quality-strip.good{background:#edf9f1;color:#17633d}
+.check-row{line-height:1.35}
