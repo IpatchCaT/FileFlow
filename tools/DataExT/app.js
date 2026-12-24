@@ -12,6 +12,7 @@ let selectedFile = null;
 let extractedRows = [];
 let columnNames = [];
 let ocrWords = [];
+let cellConf = [];
 
 fileInput.addEventListener('change', e => loadImage(e.target.files[0]));
 ['dragenter','dragover'].forEach(evt => dropZone.addEventListener(evt, e => {e.preventDefault();dropZone.classList.add('dragging');}));
@@ -88,7 +89,22 @@ function makeBaseCanvas(image) {
   ctx.imageSmoothingQuality='high';
   ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
   ctx.drawImage(image,0,0,canvas.width,canvas.height);
+  eraseLines(canvas);
   return document.getElementById('autoCrop').checked?trimCanvas(canvas):canvas;
+}
+function eraseLines(canvas) {
+  const ctx=canvas.getContext('2d'), w=canvas.width, h=canvas.height;
+  const img=ctx.getImageData(0,0,w,h), d=img.data, erase=new Uint8Array(w*h);
+  const scan=(outer,inner,at)=>{
+    for(let a=0;a<outer;a++) for(let b=0,start=0;b<=inner;b++){
+      if(b<inner && d[at(a,b)*4+1]<180) continue;
+      if(b-start>110) for(let k=start;k<b;k++) erase[at(a,k)]=1;
+      start=b+1;
+    }
+  };
+  scan(h,w,(y,x)=>y*w+x); scan(w,h,(x,y)=>y*w+x);
+  for(let i=0;i<erase.length;i++) if(erase[i]) d[i*4]=d[i*4+1]=d[i*4+2]=255;
+  ctx.putImageData(img,0,0);
 }
 function makeEnhancedCanvas(source, mode) {
   const out=document.createElement('canvas');
@@ -275,48 +291,51 @@ function extractForm(lines) {
   });
   return rows;
 }
-function clusterColumnCenters(words, count) {
-  const centers=words.map(w=>(w.bbox.x0+w.bbox.x1)/2).sort((a,b)=>a-b);
-  if(!centers.length) return [];
-  let means=Array.from({length:count},(_,i)=>centers[Math.min(centers.length-1,Math.floor((i+0.5)*centers.length/count))]);
-  for(let iteration=0;iteration<30;iteration++) {
-    const groups=means.map(()=>[]);
-    centers.forEach(x=>{let k=0;for(let j=1;j<means.length;j++)if(Math.abs(x-means[j])<Math.abs(x-means[k]))k=j;groups[k].push(x);});
-    const next=means.map((m,i)=>groups[i].length?groups[i].reduce((a,b)=>a+b,0)/groups[i].length:m);
-    if(next.every((v,i)=>Math.abs(v-means[i])<0.5)) break;
-    means=next;
-  }
-  return means.sort((a,b)=>a-b);
-}
 function extractTable(lines, words) {
-  const usable=(words||[]).filter(w=>(w.text||'').trim() && w.bbox && Number.isFinite(w.bbox.x0));
-  const requested=document.getElementById('wantedColumns').value.split(',').map(s=>s.trim()).filter(Boolean);
-  const count=requested.length || 3;
-  if(!usable.length) return {headers:requested.length?requested:['Column 1','Column 2','Column 3'],rows:lines.map(l=>[l.text,'',''])};
-
-  // Preserve geometry: cluster word centres into columns, then group by vertical position.
-  const xCenters=clusterColumnCenters(usable,count);
-  const visualRows=groupWordsIntoRows(usable);
-  let matrix=visualRows.map(row=>{
-    const cells=Array.from({length:count},()=>[]);
-    row.forEach(word=>{
-      const x=(word.bbox.x0+word.bbox.x1)/2;
-      let col=0;for(let i=1;i<xCenters.length;i++)if(Math.abs(x-xCenters[i])<Math.abs(x-xCenters[col]))col=i;
-      cells[col].push(word);
+  const usable=(words||[]).filter(w=>(w.text||'').trim() && !/^[|_\[\]]+$/.test(w.text) && w.bbox);
+  const rows=groupWordsIntoRows(usable).map(row=>{
+    const h=row.reduce((t,w)=>t+w.bbox.y1-w.bbox.y0,0)/row.length, cells=[];
+    row.forEach(w=>{
+      const c=cells[cells.length-1];
+      if(c && w.bbox.x0-c.x1<h*1.1){c.text+=' '+w.text;c.x1=w.bbox.x1;c.conf=Math.min(c.conf,w.confidence);}
+      else cells.push({text:w.text,x0:w.bbox.x0,x1:w.bbox.x1,conf:w.confidence});
     });
-    return cells.map(cell=>cell.sort((a,b)=>a.bbox.x0-b.bbox.x0).map(w=>w.text.trim()).filter(Boolean).join(' ').trim());
-  }).filter(row=>row.some(v=>v));
-
-  // Remove a detected header row only when it actually resembles the requested headers.
-  const norm=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
-  const first=matrix[0]||[];
-  const headerMatch=requested.length===count && first.filter((v,i)=>norm(v)===norm(requested[i])).length>=Math.min(2,count);
-  if(headerMatch) matrix.shift();
-  const headers=requested.length===count?requested:Array.from({length:count},(_,i)=>`Column ${i+1}`);
-
-  // Do not fabricate missing values or force non-numeric text into numeric cells.
-  const numericRows=matrix.map(row=>row.map(value=>value.replace(/\s+/g,'').trim()));
-  return {headers,rows:numericRows};
+    return cells;
+  });
+  // The most common cell count decides how many columns the table has
+  const counts={};
+  rows.forEach(r=>{if(r.length>1)counts[r.length]=(counts[r.length]||0)+1;});
+  const n=+Object.keys(counts).sort((a,b)=>counts[b]-counts[a]||b-a)[0]||1;
+  const full=rows.filter(r=>r.length===n);
+  const mid=Array.from({length:n},(_,i)=>full.reduce((t,r)=>t+(r[i].x0+r[i].x1)/2,0)/full.length);
+  let grid=rows.map(r=>{
+    const line=Array.from({length:n},()=>({text:'',conf:100}));
+    r.forEach(c=>{
+      const x=(c.x0+c.x1)/2;let k=0;
+      mid.forEach((m,j)=>{if(Math.abs(m-x)<Math.abs(mid[k]-x))k=j;});
+      line[k]={text:(line[k].text+' '+c.text).trim(),conf:Math.min(line[k].conf,c.conf)};
+    });
+    return line;
+  });
+  // Match requested names against the header row
+  const names=document.getElementById('wantedColumns').value.split(',').map(t=>t.trim()).filter(Boolean);
+  const key=t=>String(t).toLowerCase().replace(/\(.*?\)/g,'').replace(/[^\p{L}\p{N}]/gu,'');
+  let at=-1,cols=[],score=0;
+  grid.forEach((r,i)=>{
+    const found=names.map(name=>r.findIndex(c=>key(c.text)===key(name)));
+    const hits=found.filter(v=>v>=0).length;
+    if(hits>score){at=i;cols=found;score=hits;}
+  });
+  let headers;
+  if(at>=0){
+    headers=names;
+    grid=grid.slice(at+1).map(r=>cols.map(i=>i<0?{text:'',conf:0}:r[i]));
+  } else if(document.getElementById('useHeaders').checked && grid.length>1){
+    headers=grid.shift().map((c,i)=>c.text||`Column ${i+1}`);
+  } else headers=Array.from({length:n},(_,i)=>`Column ${i+1}`);
+  grid=grid.filter(r=>r.some(c=>c.text));
+  cellConf=grid.map(r=>r.map(c=>c.conf));
+  return {headers,rows:grid.map(r=>r.map(c=>c.text))};
 }
 
 async function runExtraction() {
@@ -335,13 +354,6 @@ async function runExtraction() {
       (blurLikely?'Possible blur. ':'')+(lowContrast?'Low contrast. ':'')+
       ((blurLikely||lowContrast)?'Multiple enhancement passes will be compared.':'Image detail appears usable.');
     const variants=getOcrVariants(base);
-    // Test common camera orientations; the strongest recognition result is retained.
-    const candidates=[];
-    variants.forEach(v=>[0,90,180,270].forEach(angle=>candidates.push({
-      name:`${v.name}${angle?` · rotated ${angle}°`:''}`,canvas:rotateCanvas(v.canvas,angle)
-    })));
-    const useMulti=document.getElementById('multiPass').checked;
-    const selected=useMulti?candidates:candidates.filter((_,i)=>i%4===0);
     worker=await Tesseract.createWorker(document.getElementById('language').value,1,{
       logger:m=>{
         if(m.status) progressLabel.textContent=m.status;
@@ -351,18 +363,19 @@ async function runExtraction() {
       }
     });
     let best=null;
-    const tableMode=document.getElementById('documentMode').value==='table' ||
-      (document.getElementById('documentMode').value==='auto' && document.getElementById('wantedColumns').value.trim()!=='');
-    if(tableMode && worker.setParameters) {
-      await worker.setParameters({tessedit_pageseg_mode:'6',tessedit_char_whitelist:'0123456789.-+XYZxyz'});
-    }
-    for(let i=0;i<selected.length;i++){
-      progressLabel.textContent=`Analysing image condition ${i+1}/${selected.length}: ${selected[i].name}`;
-      const result=await worker.recognize(selected[i].canvas);
+    await worker.setParameters({tessedit_pageseg_mode: document.getElementById('documentMode').value==='text'?'3':'6'});
+    const useMulti=document.getElementById('multiPass').checked;
+    const passes=useMulti?variants:variants.slice(0,1);
+    const tryPass=async(name,canvas)=>{
+      progressLabel.textContent='Reading: '+name;
+      const result=await worker.recognize(canvas);
       const score=scoreOcrResult(result.data);
-      if(!best||score>best.score) best={result,score,name:selected[i].name};
-    }
-    if(tableMode && worker.setParameters) await worker.setParameters({tessedit_char_whitelist:''});
+      if(!best||score>best.score) best={result,score,name};
+    };
+    for(const v of passes) await tryPass(v.name,v.canvas);
+    // Try rotations only when the upright reading is poor
+    if(best.result.data.confidence<50)
+      for(const a of [90,180,270]) await tryPass(`rotated ${a}°`,rotateCanvas(base,a));
     await worker.terminate(); worker=null;
     const data=best.result.data;
     ocrWords=(data.words||[]).filter(w=>(w.text||'').trim());
@@ -370,6 +383,7 @@ async function runExtraction() {
     if(!lines.length) throw new Error('No readable text was detected. Try a sharper, brighter or higher-resolution image.');
     const mode=classifyDocument(lines,document.getElementById('documentMode').value);
     let headers, rows;
+    cellConf=[];
     if(mode==='receipt') { const result=extractReceipt(lines);headers=result.shift();rows=result; }
     else if(mode==='form') { const result=extractForm(lines);headers=result.shift();rows=result; }
     else if(mode==='text') { headers=['Line','Extracted text','OCR confidence'];rows=lines.map((l,i)=>[i+1,l.text,`${Math.round(l.confidence)}%`]); }
@@ -403,6 +417,7 @@ function renderTable() {
       const td=document.createElement('td');
       td.contentEditable='true';td.spellcheck=false;td.textContent=value;
       if(columnNames.length===3 && columnNames.every((h,i)=>['x','y','z'].includes(String(h).toLowerCase())) && String(value).trim() && !/^[+-]?\d+(?:\.\d+)?$/.test(String(value).trim())) { td.classList.add('needs-review'); td.title='This cell is not recognised as a valid number. Verify against the source image.'; }
+      if(cellConf[ri]?.[ci]<80) td.classList.add('needs-review');
       td.setAttribute('aria-label',`Row ${ri+1}, ${columnNames[ci]||'Column '+(ci+1)}`);
       td.addEventListener('input',()=>{extractedRows[ri][ci]=td.textContent;});
       tr.appendChild(td);
@@ -433,7 +448,7 @@ function runQualityChecks(data) {
 function downloadExcel() {
   if(!window.XLSX){setStatus('Excel library did not load. Check your internet connection.','error');return;}
   const aoa=[columnNames,...extractedRows];
-  const ws=XLSX.utils.aoa_to_sheet(aoa);
+  const ws=XLSX.utils.aoa_to_sheet(aoa.map(r=>r.map(v=>/^-?(0|[1-9]\d{0,14})(\.\d+)?$/.test(String(v).trim())?Number(v):v)));
   const wb=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb,ws,'Extracted Data');
   ws['!cols']=columnNames.map((_,i)=>({wch:Math.min(32,Math.max(12,...aoa.map(r=>String(r[i]||'').length+2)))}));
