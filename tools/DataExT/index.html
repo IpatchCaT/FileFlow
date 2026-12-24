@@ -1,1 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Extract table data from images and export it to Excel.">
+  <title>Scan &amp; Extract</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#"><span class="brand-icon">▤</span><span>Scan &amp;<br>Extract</span></a>
+    <nav>
+      <a class="nav-item active" href="#workspace">⌂ <span>Home</span></a>
+      <a class="nav-item" href="#history">◷ <span>History</span></a>
+      <a class="nav-item" href="#about">ⓘ <span>About</span></a>
+    </nav>
+    <div class="side-bottom">
+      <div class="scanner-art">▱</div>
+      <strong>Upload · Scan · Extract</strong>
+      <p>Turn your images<br>into structured data</p>
+    </div>
+  </aside>
 
+  <main id="workspace">
+    <header class="topbar">
+      <div>
+        <h1>Scan &amp; Extract</h1>
+        <p>Upload a photo or screenshot, and convert tables into Excel.</p>
+      </div>
+      <a class="github-link" href="https://github.com/" target="_blank" rel="noopener">◉ View on GitHub ↗</a>
+    </header>
+
+    <div class="workspace-grid">
+      <section class="left-column">
+        <article class="panel">
+          <h2><span class="step">1</span> Upload Image</h2>
+          <label class="drop-zone" id="dropZone" for="fileInput">
+            <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/bmp">
+            <span class="upload-icon">⇧</span>
+            <strong>Drag &amp; drop your image here</strong>
+            <span>or</span>
+            <span class="choose-button">▧ &nbsp; Choose File</span>
+            <small>Supports JPG, PNG, WEBP and BMP</small>
+          </label>
+          <div class="file-line" id="fileLine">No image selected</div>
+        </article>
+
+        <article class="panel">
+          <h2><span class="step">2</span> Set Extraction Options</h2>
+          <label for="wantedColumns">What data do you want to extract?</label>
+          <input id="wantedColumns" class="text-input" value="X, Y, Z" placeholder="Example: X, Y, Z or Item, Quantity, Price">
+          <p class="hint">Enter the column names in the order you want them in Excel. If the image has headers, enable “Use first detected row as headers”.</p>
+          <label class="check-row"><input id="rowScan" type="checkbox" checked> Scan row by row, column by column</label>
+          <label class="check-row"><input id="useHeaders" type="checkbox" checked> Use first detected row as headers</label>
+          <label class="check-row"><input id="autoCrop" type="checkbox" checked> Auto-trim image whitespace</label>
+          <div class="advanced">
+            <label for="language">OCR language</label>
+            <select id="language" class="text-input">
+              <option value="eng">English</option>
+            </select>
+            <label for="rowTolerance">Row grouping sensitivity <output id="toleranceValue">45%</output></label>
+            <input id="rowTolerance" type="range" min="20" max="80" value="45">
+            <p class="hint">Adjust this if words from one row are split, or neighbouring rows are merged.</p>
+          </div>
+          <button id="scanButton" class="primary-button" disabled>▶ &nbsp; Start Extraction</button>
+          <div class="progress-wrap hidden" id="progressWrap">
+            <div class="progress-track"><div id="progressBar"></div></div>
+            <div class="progress-meta"><span id="progressLabel">Preparing OCR…</span><span id="progressPercent">0%</span></div>
+          </div>
+          <div id="status" class="status" role="status" aria-live="polite"></div>
+        </article>
+      </section>
+
+      <section class="right-column">
+        <article class="panel preview-panel">
+          <h2>◉ &nbsp; Image Preview</h2>
+          <div class="image-stage" id="imageStage">
+            <div class="empty-preview">Your uploaded image will appear here.</div>
+            <img id="imagePreview" alt="Uploaded table preview" class="hidden">
+          </div>
+        </article>
+
+        <article class="panel result-panel">
+          <div class="result-heading">
+            <h2><span class="success-icon">✓</span> Extraction Result</h2>
+            <span id="resultBadge" class="result-badge">Waiting for scan</span>
+          </div>
+          <div class="table-wrap">
+            <table id="resultTable">
+              <thead><tr><th>Extracted data will appear here</th></tr></thead>
+              <tbody><tr><td class="placeholder-cell">Upload an image and start extraction.</td></tr></tbody>
+            </table>
+          </div>
+          <div class="table-tools">
+            <span id="tableSummary">0 rows · 0 columns</span>
+            <span id="qualitySummary">Accuracy checks not run</span>
+          </div>
+          <div class="button-row">
+            <button id="downloadButton" class="outline-button" disabled>▣ &nbsp; Download Excel</button>
+            <button id="copyButton" class="outline-button" disabled>▣ &nbsp; Copy Data</button>
+            <button id="resetButton" class="outline-button">↻ &nbsp; Reset</button>
+          </div>
+        </article>
+
+        <article class="panel" id="history">
+          <h2>Accuracy &amp; Review</h2>
+          <p class="hint">OCR is not guaranteed to be exact. Review highlighted cells and compare them with the source image before exporting.</p>
+          <ul id="reviewList" class="review-list"><li>No scan results yet.</li></ul>
+        </article>
+      </section>
+    </div>
+
+    <section class="about panel" id="about">
+      <h2>About this tool</h2>
+      <p>Scan &amp; Extract runs in your browser. The image is processed locally by the OCR engine; no application server is required. The first use downloads OCR language data from a CDN, so an internet connection is required.</p>
+    </section>
+    <footer>Scan &amp; Extract · Browser-based image-to-spreadsheet tool</footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
