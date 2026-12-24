@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Extract table data from images and export it to Excel.">
+  <meta name="description" content="Detect and extract structured information from tables, receipts, forms and text images.">
   <title>Scan &amp; Extract</title>
   <link rel="stylesheet" href="styles.css">
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
@@ -28,7 +28,7 @@
     <header class="topbar">
       <div>
         <h1>Scan &amp; Extract</h1>
-        <p>Upload a photo or screenshot, and convert tables into Excel.</p>
+        <p>Detect tables, receipts, forms and text in photos or screenshots, then export structured data.</p>
       </div>
       <a class="github-link" href="https://github.com/" target="_blank" rel="noopener">◉ View on GitHub ↗</a>
     </header>
@@ -43,7 +43,7 @@
             <strong>Drag &amp; drop your image here</strong>
             <span>or</span>
             <span class="choose-button">▧ &nbsp; Choose File</span>
-            <small>Supports JPG, PNG, WEBP and BMP</small>
+            <small>Supports JPG, PNG, WEBP and BMP · up to 15 MB</small>
           </label>
           <div class="file-line" id="fileLine">No image selected</div>
           <div class="quality-strip" id="qualityStrip">Image quality analysis will appear here.</div>
@@ -51,7 +51,16 @@
 
         <article class="panel">
           <h2><span class="step">2</span> Set Extraction Options</h2>
-          <label for="wantedColumns">What data do you want to extract?</label>
+          <label for="documentMode">Detection mode</label>
+          <select id="documentMode" class="text-input">
+            <option value="auto" selected>Automatic detection (recommended)</option>
+            <option value="table">Table / spreadsheet</option>
+            <option value="receipt">Receipt / invoice</option>
+            <option value="form">Form / document fields</option>
+            <option value="text">Text / screenshot</option>
+          </select>
+          <p class="hint">Automatic mode checks layout and text patterns, then selects a matching extraction structure. Choose a mode manually if the result is misclassified.</p>
+          <label for="wantedColumns">Optional column names (mainly for tables)</label>
           <input id="wantedColumns" class="text-input" value="X, Y, Z" placeholder="Example: X, Y, Z or Item, Quantity, Price">
           <p class="hint">Enter the column names in the order you want them in Excel. If the image has headers, enable “Use first detected row as headers”.</p>
           <label class="check-row"><input id="rowScan" type="checkbox" checked> Scan row by row, column by column</label>
@@ -81,7 +90,7 @@
         <article class="panel preview-panel">
           <h2>◉ &nbsp; Image Preview</h2>
           <div class="image-stage" id="imageStage">
-            <div class="empty-preview">Your uploaded image will appear here.</div>
+            <div class="empty-preview">Your uploaded image will appear here. Rotate and inspect it before extraction.</div>
             <img id="imagePreview" alt="Uploaded table preview" class="hidden">
           </div>
         </article>
@@ -110,7 +119,7 @@
 
         <article class="panel" id="history">
           <h2>Accuracy &amp; Review</h2>
-          <p class="hint">OCR is not guaranteed to be exact. Review highlighted cells and compare them with the source image before exporting.</p>
+          <p class="hint">OCR is not guaranteed to be exact. Low-confidence text is flagged for manual review. Always compare extracted values with the original image.</p>
           <ul id="reviewList" class="review-list"><li>No scan results yet.</li></ul>
         </article>
       </section>

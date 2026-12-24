@@ -204,74 +204,148 @@ function normalizeToColumnCount(rows, count) {
     return [...row,...Array(count-row.length).fill('')];
   });
 }
+
+function rotateCanvas(source, degrees) {
+  if (!degrees) return source;
+  const out=document.createElement('canvas');
+  const swap=degrees===90||degrees===270;
+  out.width=swap?source.height:source.width; out.height=swap?source.width:source.height;
+  const ctx=out.getContext('2d');
+  ctx.translate(out.width/2,out.height/2); ctx.rotate(degrees*Math.PI/180);
+  ctx.drawImage(source,-source.width/2,-source.height/2);
+  return out;
+}
+function getRecognizedLines(data) {
+  if (data.lines && data.lines.length) return data.lines.map(line=>({
+    text:(line.text||'').trim(), confidence:line.confidence??0, bbox:line.bbox,
+    words:line.words||[]
+  })).filter(x=>x.text);
+  return groupWordsIntoRows(data.words||[]).map(words=>({
+    text:words.map(w=>w.text).join(' '),
+    confidence:words.reduce((s,w)=>s+w.confidence,0)/Math.max(1,words.length),
+    bbox:{x0:Math.min(...words.map(w=>w.bbox.x0)),x1:Math.max(...words.map(w=>w.bbox.x1)),
+      y0:Math.min(...words.map(w=>w.bbox.y0)),y1:Math.max(...words.map(w=>w.bbox.y1))}, words
+  }));
+}
+function classifyDocument(lines, requestedMode) {
+  if(requestedMode!=='auto') return requestedMode;
+  const text=lines.map(l=>l.text).join('\n').toLowerCase();
+  const receiptWords=/receipt|tax invoice|invoice no|subtotal|grand total|total due|amount paid|cashier|change|balance|sst|vat|gst/.test(text);
+  const moneyLines=lines.filter(l=>/(?:rm|myr|\$)\s?\d+[.,]?\d*|\d+[.,]\d{2}/i.test(l.text)).length;
+  if(receiptWords || moneyLines>=3) return 'receipt';
+  const keyValue=lines.filter(l=>/^.{2,45}\s*[:：]\s*\S+/.test(l.text)).length;
+  const formWords=/name|address|phone|email|date of birth|identity|passport|application|signature|reference no/.test(text);
+  if(keyValue>=2 || (formWords && lines.length>2)) return 'form';
+  const tabular=lines.filter(l=>/\s{2,}|\t|\|/.test(l.text)).length;
+  const numericRows=lines.filter(l=>(l.text.match(/\d+(?:[.,]\d+)?/g)||[]).length>=2).length;
+  if(tabular>=2 || numericRows>=2) return 'table';
+  return 'text';
+}
+function extractReceipt(lines) {
+  const rows=[['Record type','Description','Value']];
+  const totalPattern=/(grand total|total due|total|subtotal|tax|sst|vat|gst|cash|change|balance|amount paid)/i;
+  const datePattern=/\b(?:\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2})\b/;
+  lines.forEach(l=>{
+    const t=l.text.replace(/\s+/g,' ').trim();
+    const date=t.match(datePattern);
+    if(date) rows.push(['Header','Date',date[0]]);
+    const m=t.match(/(grand total|total due|subtotal|total|tax|sst|vat|gst|cash|change|balance|amount paid)\s*[:\-]?\s*((?:RM|MYR|\$)?\s*[\d,]+(?:\.\d{2})?)/i);
+    if(m) rows.push(['Summary',m[1],m[2].trim()]);
+    else if(!date && /(?:RM|MYR|\$)\s*[\d,]+(?:\.\d{2})?/i.test(t) && !totalPattern.test(t))
+      rows.push(['Item',t,'']);
+    else if(!date && !m && /(?:receipt|invoice|store|tel|address|cashier|invoice no)/i.test(t))
+      rows.push(['Header',t,'']);
+  });
+  if(rows.length===1) lines.forEach(l=>rows.push(['Text',l.text,'']));
+  return rows;
+}
+function extractForm(lines) {
+  const rows=[['Field','Extracted value']];
+  lines.forEach(l=>{
+    const t=l.text.trim();
+    const match=t.match(/^(.{2,55}?)\s*[:：]\s*(.+)$/);
+    if(match) rows.push([match[1].trim(),match[2].trim()]);
+    else if(t) rows.push(['Unlabelled text',t]);
+  });
+  return rows;
+}
+function extractTable(lines, words) {
+  const visualRows=groupWordsIntoRows(words);
+  let rows=rowsToCells(visualRows);
+  if(!rows.length) rows=lines.map(l=>[l.text]);
+  const requested=document.getElementById('wantedColumns').value.split(',').map(s=>s.trim()).filter(Boolean);
+  const detectedCount=Math.max(...rows.map(r=>r.length));
+  const count=requested.length || detectedCount;
+  rows=normalizeToColumnCount(rows,count);
+  let headers;
+  if(document.getElementById('useHeaders').checked && rows.length>1) {
+    headers=rows.shift().map((v,i)=>v||requested[i]||`Column ${i+1}`);
+    if(requested.length===count) headers=requested;
+  } else headers=requested.length===count?requested:Array.from({length:count},(_,i)=>`Column ${i+1}`);
+  return {headers,rows};
+}
 async function runExtraction() {
   if(!selectedFile) return;
   if(!window.Tesseract){setStatus('OCR library did not load. Check your internet connection and refresh.','error');return;}
-  scanButton.disabled=true;
-  progressWrap.classList.remove('hidden');
-  progressBar.style.width='0%';
-  setStatus('Preparing image and checking quality…');
+  scanButton.disabled=true; progressWrap.classList.remove('hidden');
+  progressBar.style.width='0%'; setStatus('Preparing image and checking quality…');
+  let worker;
   try {
-    const img=new Image();img.src=imagePreview.src;await img.decode();
-    const base=makeBaseCanvas(img);
-    const q=analyseImageQuality(base);
+    const img=new Image(); img.src=imagePreview.src; await img.decode();
+    const base=makeBaseCanvas(img), q=analyseImageQuality(base);
     const quality=document.getElementById('qualityStrip');
-    const blurLikely=q.edgeStrength<9;
-    const lowContrast=q.contrast<42;
+    const blurLikely=q.edgeStrength<9, lowContrast=q.contrast<42;
     quality.className='quality-strip '+((blurLikely||lowContrast)?'warning':'good');
-    quality.textContent=`Image: ${q.width} × ${q.height}px · contrast estimate ${q.contrast.toFixed(0)} · edge detail ${q.edgeStrength.toFixed(1)}. `+
-      (blurLikely?'Possible blur / soft focus detected. ':'')+
-      (lowContrast?'Low contrast detected. ':'')+
-      ((blurLikely||lowContrast)?'Enhanced OCR passes will be attempted.':'Image detail looks reasonably clear.');
+    quality.textContent=`${q.width} × ${q.height}px · contrast ${q.contrast.toFixed(0)} · edge detail ${q.edgeStrength.toFixed(1)}. `+
+      (blurLikely?'Possible blur. ':'')+(lowContrast?'Low contrast. ':'')+
+      ((blurLikely||lowContrast)?'Multiple enhancement passes will be compared.':'Image detail appears usable.');
     const variants=getOcrVariants(base);
+    // Test common camera orientations; the strongest recognition result is retained.
+    const candidates=[];
+    variants.forEach(v=>[0,90,180,270].forEach(angle=>candidates.push({
+      name:`${v.name}${angle?` · rotated ${angle}°`:''}`,canvas:rotateCanvas(v.canvas,angle)
+    })));
     const useMulti=document.getElementById('multiPass').checked;
-    const selectedVariants=useMulti?variants:[variants[0]];
-    const worker=await Tesseract.createWorker(document.getElementById('language').value,1,{
+    const selected=useMulti?candidates:candidates.filter((_,i)=>i%4===0);
+    worker=await Tesseract.createWorker(document.getElementById('language').value,1,{
       logger:m=>{
         if(m.status) progressLabel.textContent=m.status;
         if(typeof m.progress==='number'){
-          const p=Math.round(m.progress*100);
-          progressBar.style.width=p+'%';progressPercent.textContent=p+'%';
+          const p=Math.round(m.progress*100);progressBar.style.width=p+'%';progressPercent.textContent=p+'%';
         }
       }
     });
     let best=null;
-    for(let i=0;i<selectedVariants.length;i++){
-      const variant=selectedVariants[i];
-      progressLabel.textContent=`OCR pass ${i+1}/${selectedVariants.length}: ${variant.name}`;
-      const result=await worker.recognize(variant.canvas);
+    for(let i=0;i<selected.length;i++){
+      progressLabel.textContent=`Analysing image condition ${i+1}/${selected.length}: ${selected[i].name}`;
+      const result=await worker.recognize(selected[i].canvas);
       const score=scoreOcrResult(result.data);
-      if(!best||score>best.score) best={result,score,name:variant.name};
+      if(!best||score>best.score) best={result,score,name:selected[i].name};
     }
-    await worker.terminate();
+    await worker.terminate(); worker=null;
     const data=best.result.data;
-    ocrWords=(data.words||[]).filter(w=>w.text.trim());
-    const visualRows=groupWordsIntoRows(ocrWords);
-    let rawRows=rowsToCells(visualRows);
-    if(!rawRows.length) throw new Error('No readable text was detected. Try a sharper, brighter or higher-resolution image.');
-    const requested=document.getElementById('wantedColumns').value.split(',').map(s=>s.trim()).filter(Boolean);
-    const detectedCount=Math.max(...rawRows.map(r=>r.length));
-    const count=requested.length||detectedCount;
-    rawRows=normalizeToColumnCount(rawRows,count);
-    const hasHeaders=document.getElementById('useHeaders').checked;
-    let headers;
-    if(hasHeaders&&rawRows.length){
-      headers=rawRows.shift().map((v,i)=>v||requested[i]||`Column ${i+1}`);
-      if(requested.length===count) headers=requested;
-    }else{
-      headers=requested.length===count?requested:Array.from({length:count},(_,i)=>requested[i]||`Column ${i+1}`);
-    }
-    if(!rawRows.length) throw new Error('Only a header row was detected. Disable the header option or use an image with data rows.');
-    extractedRows=rawRows;columnNames=headers;renderTable();runQualityChecks(data);
+    ocrWords=(data.words||[]).filter(w=>(w.text||'').trim());
+    const lines=getRecognizedLines(data);
+    if(!lines.length) throw new Error('No readable text was detected. Try a sharper, brighter or higher-resolution image.');
+    const mode=classifyDocument(lines,document.getElementById('documentMode').value);
+    let headers, rows;
+    if(mode==='receipt') { const result=extractReceipt(lines);headers=result.shift();rows=result; }
+    else if(mode==='form') { const result=extractForm(lines);headers=result.shift();rows=result; }
+    else if(mode==='text') { headers=['Line','Extracted text','OCR confidence'];rows=lines.map((l,i)=>[i+1,l.text,`${Math.round(l.confidence)}%`]); }
+    else { const result=extractTable(lines,ocrWords);headers=result.headers;rows=result.rows; }
+    if(!rows.length) throw new Error('Text was detected, but no data rows could be structured. Try another detection mode.');
+    columnNames=headers;extractedRows=rows;renderTable();runQualityChecks(data);
+    const avg=lines.reduce((s,l)=>s+l.confidence,0)/lines.length;
     document.getElementById('resultBadge').textContent='Extraction complete';
     document.getElementById('resultBadge').classList.add('done');
     document.getElementById('downloadButton').disabled=false;
     document.getElementById('copyButton').disabled=false;
-    setStatus(`Best OCR pass: ${best.name}. Detected ${extractedRows.length} rows and ${columnNames.length} columns. Review before exporting.`, 'success');
-  }catch(err){
+    setStatus(`Detected type: ${mode.toUpperCase()}. Best image pass: ${best.name}. ${rows.length} records, ${headers.length} fields. Average line confidence: ${avg.toFixed(0)}%. Review before exporting.`, 'success');
+  } catch(err) {
     console.error(err);setStatus(err.message||'Extraction failed. Try another image.','error');
-  }finally{
-    scanButton.disabled=false;progressWrap.classList.add('hidden');
+  } finally {
+    if(worker) try{await worker.terminate();}catch(e){}
+    scanButton.disabled=!selectedFile;progressWrap.classList.add('hidden');
   }
 }
 function renderTable() {
@@ -301,9 +375,10 @@ function runQualityChecks(data) {
   const blank=extractedRows.reduce((s,r)=>s+r.filter(v=>!String(v).trim()).length,0);
   const checks=[
     `Average OCR word confidence: ${avg.toFixed(1)}% (not a guarantee of cell accuracy).`,
-    `${low} words have OCR confidence below 75%.`,
-    `${blank} blank cells detected in the extracted table.`,
-    'Check row alignment and column boundaries against the source image.'
+    `${low} words have OCR confidence below 75%; verify names, dates, decimal points and totals carefully.`,
+    `${blank} blank cells detected in the extracted result.`,
+    'Automatic document classification is a best-effort estimate; switch detection mode if the structure is incorrect.',
+    'Check row alignment, column boundaries and every important value against the source image.'
   ];
   checks.forEach(t=>{const li=document.createElement('li');li.textContent=t;list.appendChild(li);});
   document.getElementById('qualitySummary').textContent=`OCR confidence avg. ${avg.toFixed(0)}% · ${low} low-confidence words`;
